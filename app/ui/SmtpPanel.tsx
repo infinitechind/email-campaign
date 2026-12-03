@@ -12,9 +12,12 @@ type Smtp = {
   from_name: string;
   from_email: string;
   delay_ms: number;
+  batch_size: number;
+  batch_pause_sec: number;
+  batch_mode: "individual" | "bcc";
 };
 
-const EMPTY: Smtp = { host: "", port: 587, secure: false, username: "", password: "", from_name: "", from_email: "", delay_ms: 1000 };
+const EMPTY: Smtp = { host: "", port: 587, secure: false, username: "", password: "", from_name: "", from_email: "", delay_ms: 1000, batch_size: 50, batch_pause_sec: 60, batch_mode: "individual" };
 
 const PRESETS: { name: string; host: string; port: number; secure: boolean; note?: string }[] = [
   { name: "Gmail", host: "smtp.gmail.com", port: 587, secure: false, note: "Use an App Password" },
@@ -201,6 +204,80 @@ export default function SmtpPanel({ onSaved }: { onSaved: () => void }) {
                     </div>
                   </div>
                 </Field>
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <Field
+                    label="Batch size"
+                    hint={
+                      form.batch_mode === "bcc"
+                        ? `Recipients per email (${form.batch_size > 0 ? Math.min(form.batch_size, 100) : 50}). Max 100.`
+                        : form.batch_size > 0
+                          ? `Pause after every ${form.batch_size.toLocaleString()} emails.`
+                          : "0 = no batching, send continuously."
+                    }
+                  >
+                    <div className="relative">
+                      <input
+                        className={`${inputCls} pr-16`}
+                        type="number"
+                        min={0}
+                        value={form.batch_size}
+                        onChange={(e) => set("batch_size", Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                      />
+                      <span className="absolute top-1/2 right-3 -translate-y-1/2 text-xs text-zinc-400">emails</span>
+                    </div>
+                  </Field>
+                  <Field label="Pause between batches" hint={form.batch_size > 0 ? `Wait ${formatPause(form.batch_pause_sec)} before the next batch.` : "Used only when batch size is above 0."}>
+                    <div className="relative">
+                      <input
+                        className={`${inputCls} pr-9`}
+                        type="number"
+                        min={0}
+                        disabled={form.batch_size <= 0 && form.batch_mode !== "bcc"}
+                        value={form.batch_pause_sec}
+                        onChange={(e) => set("batch_pause_sec", Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                      />
+                      <span className="absolute top-1/2 right-3 -translate-y-1/2 text-xs text-zinc-400">sec</span>
+                    </div>
+                  </Field>
+                </div>
+                <div role="radiogroup" aria-labelledby="batch-mode-label" className="mt-4">
+                  <span id="batch-mode-label" className="mb-1.5 block text-xs font-medium tracking-wide text-zinc-600 uppercase dark:text-zinc-400">
+                    How each batch is sent
+                  </span>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {(
+                      [
+                        ["individual", "Separate emails", "One personalised email per recipient, sent one after another. Supports {{placeholders}}, tracking and unsubscribe links."],
+                        ["bcc", "One email, recipients in BCC", "Each batch is a single email with every recipient in BCC. Much faster, but the same text goes to everyone."],
+                      ] as const
+                    ).map(([mode, title, desc]) => (
+                      <label
+                        key={mode}
+                        className={`flex cursor-pointer gap-3 rounded-xl border p-3 text-sm transition ${
+                          form.batch_mode === mode ? "border-indigo-500 bg-indigo-50/60 ring-2 ring-indigo-500/10 dark:bg-indigo-500/10" : "border-zinc-200 hover:border-zinc-300 dark:border-zinc-800"
+                        }`}
+                      >
+                        <input type="radio" name="batch_mode" className="mt-0.5 accent-indigo-600" checked={form.batch_mode === mode} onChange={() => set("batch_mode", mode)} />
+                        <span>
+                          <span className="block font-medium">{title}</span>
+                          <span className="mt-0.5 block text-xs text-zinc-500">{desc}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {form.batch_mode === "bcc" && (
+                  <div className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-900">
+                    <p className="font-medium">In BCC mode:</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      <li>{"{{placeholders}}"} like {"{{name}}"} are left blank.</li>
+                      <li>Open and click tracking are off (links still get UTM tags).</li>
+                      <li>Unsubscribing is by reply, not a one-click link.</li>
+                      <li>Campaigns with personal QR codes still send separate emails.</li>
+                      <li>Spam filters treat BCC bulk mail more harshly.</li>
+                    </ul>
+                  </div>
+                )}
               </Section>
             </div>
 
@@ -249,6 +326,13 @@ export default function SmtpPanel({ onSaved }: { onSaved: () => void }) {
       </div>
     </>
   );
+}
+
+function formatPause(sec: number) {
+  if (sec < 60) return `${sec} second${sec === 1 ? "" : "s"}`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m} min ${s} s` : `${m} minute${m === 1 ? "" : "s"}`;
 }
 
 function Section({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {

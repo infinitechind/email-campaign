@@ -1,3 +1,4 @@
+import { unstable_rethrow } from "next/navigation";
 import { appUrl, createSession, finishGoogleLogin, googleConfig, LoginError, upsertGoogleUser } from "@/lib/auth";
 
 export async function GET(req: Request) {
@@ -7,8 +8,9 @@ export async function GET(req: Request) {
   try {
     const claims = await finishGoogleLogin(req, cfg);
     await createSession(await upsertGoogleUser(claims));
-    return Response.redirect(`${base}/`, 302);
+    return Response.redirect(`${base}${claims.next ?? "/dashboard"}`, 302);
   } catch (err) {
+    unstable_rethrow(err); // let Next.js's own control-flow errors (e.g. "this route is dynamic") through
     const code = err instanceof LoginError ? err.message : "google_error";
     if (!(err instanceof LoginError)) console.error("[auth] callback failed", err);
     return Response.redirect(`${base}/login?error=${code}`, 302);

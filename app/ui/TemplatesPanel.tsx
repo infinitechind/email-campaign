@@ -205,6 +205,23 @@ export default function TemplatesPanel() {
                         {`{{${v}}}`}
                       </button>
                     ))}
+                    <span className="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+                    {[
+                      ["unsubscribe_url", "Unsubscribe link (added as a footer if you leave it out)"],
+                      ["qr", "Personal QR code image for each recipient"],
+                      ["qr_url", "Link to the recipient's personal QR code"],
+                    ].map(([v, title]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        title={title}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertVar(v)}
+                        className="rounded-md border border-dashed border-emerald-300 bg-emerald-50/50 px-2 py-0.5 font-mono text-xs text-emerald-700 transition hover:border-solid hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300"
+                      >
+                        {`{{${v}}}`}
+                      </button>
+                    ))}
                   </div>
                   <textarea
                     ref={bodyRef}

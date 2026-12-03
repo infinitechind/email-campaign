@@ -4,9 +4,9 @@ import { fromHeader, makeTransport } from "@/lib/queue";
 
 /** Verify the saved SMTP connection; optionally send a test email to `to`. */
 export async function POST(req: Request) {
-  const user = await requireUser();
+  const user = await requireUser("editor");
   if (user instanceof Response) return user;
-  const cfg = await getSmtp(user._id);
+  const cfg = await getSmtp(user.ws);
   if (!cfg) return Response.json({ error: "Save SMTP settings first" }, { status: 400 });
   const { to } = (await req.json().catch(() => ({}))) as { to?: string };
   const t = makeTransport(cfg);

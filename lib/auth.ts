@@ -1,9 +1,26 @@
 import crypto from "node:crypto";
-import { cookies } from "next/headers";
-import { claimLegacyDataIfFirst, cols, type ObjectId } from "./db";
+import { cookies, headers } from "next/headers";
+import { claimLegacyDataIfFirst, cols, type ObjectId, type Role } from "./db";
+import { requireFeature } from "./plans";
+import { ensurePersonalWorkspace } from "./workspace";
 
-/** The signed-in user as exposed to route handlers. */
-export type User = { id: string; _id: ObjectId; email: string; name: string; picture: string | null };
+/**
+ * The signed-in user as exposed to route handlers.
+ * `ws` is the active workspace: ALL data queries are scoped by it (documents store it in `userId`).
+ */
+export type User = {
+  id: string;
+  _id: ObjectId;
+  email: string;
+  name: string;
+  picture: string | null;
+  ws: ObjectId;
+  role: Role;
+  via: "session" | "apikey";
+};
+
+const RANK: Record<Role, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
+export const atLeast = (role: Role, min: Role) => RANK[role] >= RANK[min];
 
 export const SESSION_COOKIE = "be_session";
 const SESSION_DAYS = 30;
@@ -16,11 +33,11 @@ const secureCookies = () => (process.env.APP_URL ?? "").startsWith("https://") |
 /* ------------------------------------------------------------------ Sessions */
 
 /** Create a session for `userId` and set the cookie. */
-export async function createSession(userId: ObjectId) {
+export async function createSession(userId: ObjectId, workspaceId?: ObjectId) {
   const token = randomToken();
   const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
   // Expired sessions are removed by the TTL index on expiresAt.
-  await (await cols()).sessions.insertOne({ _id: sha256(token), userId, expiresAt: expires, createdAt: new Date() });
+  await (await cols()).sessions.insertOne({ _id: sha256(token), userId, workspaceId: workspaceId ?? userId, expiresAt: expires, createdAt: new Date() });
 
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
@@ -31,33 +48,85 @@ export async function createSession(userId: ObjectId) {
   });
 }
 
-/** The signed-in user for this request, or null. */
-export async function currentUser(): Promise<User | null> {
+/** Switch the current session to another workspace (membership must already be checked). */
+export async function setSessionWorkspace(workspaceId: ObjectId) {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (token) await (await cols()).sessions.updateOne({ _id: sha256(token) }, { $set: { workspaceId } });
+}
+
+/** API keys look like `bm_live_<random>`; only their sha256 is stored. */
+export const newApiKey = () => `bm_live_${randomToken(24)}`;
+export const hashApiKey = (k: string) => sha256(k);
+
+async function userFromApiKey(header: string | null): Promise<User | null> {
+  const m = /^Bearer\s+(bm_live_[A-Za-z0-9_-]{20,})$/.exec(header ?? "");
+  if (!m) return null;
+  const { apiKeys, users } = await cols();
+  const key = await apiKeys.findOneAndUpdate({ _id: sha256(m[1]) }, { $set: { lastUsedAt: new Date() } });
+  if (!key) return null;
+  const u = await users.findOne({ _id: key.userId });
+  if (!u) return null;
+  // Keys act as an editor of their workspace (never admin/owner: they can't manage team, billing or keys).
+  return { id: u._id.toHexString(), _id: u._id, email: u.email, name: u.name, picture: u.picture, ws: key.workspaceId, role: "editor", via: "apikey" };
+}
+
+/** The signed-in user (session cookie or API key) for this request, or null. */
+export async function currentUser(req?: Request): Promise<User | null> {
+  const auth = req?.headers.get("authorization") ?? (await headers()).get("authorization");
+  if (auth) return userFromApiKey(auth);
+
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
-  const { sessions, users } = await cols();
+  const { sessions, users, members } = await cols();
   // TTL deletion is lazy (runs ~every 60s), so check expiry explicitly too.
   const session = await sessions.findOne({ _id: sha256(token), expiresAt: { $gt: new Date() } });
   if (!session) return null;
   const u = await users.findOne({ _id: session.userId });
-  return u ? { id: u._id.toHexString(), _id: u._id, email: u.email, name: u.name, picture: u.picture } : null;
+  if (!u) return null;
+  const base = { id: u._id.toHexString(), _id: u._id, email: u.email, name: u.name, picture: u.picture, via: "session" as const };
+
+  // Active workspace: the session's choice if still a member, else the personal workspace.
+  const wanted = session.workspaceId ?? u._id;
+  let m = await members.findOne({ workspaceId: wanted, userId: u._id });
+  if (!m) {
+    await ensurePersonalWorkspace(u);
+    m = await members.findOne({ workspaceId: u._id, userId: u._id });
+    if (!wanted.equals(u._id)) await sessions.updateOne({ _id: session._id }, { $set: { workspaceId: u._id } });
+  }
+  return m ? { ...base, ws: m.workspaceId, role: m.role } : null;
 }
 
 export async function destroySession() {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
-  if (token) await (await cols()).sessions.deleteOne({ _id: sha256(token) });
+  // Clear the cookie first so signing out works even if the database is unreachable.
   jar.delete(SESSION_COOKIE);
+  if (!token) return;
+  try {
+    await (await cols()).sessions.deleteOne({ _id: sha256(token) });
+  } catch (e) {
+    console.error("destroySession: could not delete session row", e);
+  }
 }
 
 export const unauthorized = () => Response.json({ error: "Please sign in" }, { status: 401 });
 
 /**
  * Route-handler guard. Usage:
- *   const user = await requireUser(); if (user instanceof Response) return user;
+ *   const user = await requireUser("editor"); if (user instanceof Response) return user;
+ * `min` is the lowest workspace role allowed (default viewer = any member, read-only).
  */
-export async function requireUser(): Promise<User | Response> {
-  return (await currentUser()) ?? unauthorized();
+export async function requireUser(min: Role = "viewer"): Promise<User | Response> {
+  const u = await currentUser();
+  if (!u) return unauthorized();
+  if (u.via === "apikey") {
+    const denied = await requireFeature(u.ws, "api");
+    if (denied) return denied;
+  }
+  if (!atLeast(u.role, min)) {
+    return Response.json({ error: `Your role (${u.role}) can't do this — ask a workspace ${min === "owner" ? "owner" : "admin"}.` }, { status: 403 });
+  }
+  return u;
 }
 
 /* ------------------------------------------------------------------ Google OAuth (OIDC, code flow + PKCE) */
@@ -74,16 +143,20 @@ export function googleConfig() {
 }
 
 /** Public base URL. Set APP_URL in production (behind proxies the request origin can be wrong). */
-export const appUrl = (req: Request) => (process.env.APP_URL ?? new URL(req.url).origin).replace(/\/$/, "");
+export const appUrl = (req: Request) => (process.env.APP_URL || new URL(req.url).origin).replace(/\/$/, "");
 export const redirectUri = (req: Request) => `${appUrl(req)}/api/auth/google/callback`;
 
 /** Build the Google consent URL and stash state + PKCE verifier in a short-lived cookie. */
+/** Only same-site relative paths ("/x", never "//x" or "/\\x") may be used as a post-login destination. */
+export const safeNext = (v: string | null | undefined) => (v && /^\/(?![\/\\])[\w\-./#?=&%]*$/.test(v) ? v : null);
+
 export async function startGoogleLogin(req: Request, clientId: string): Promise<string> {
   const state = randomToken(16);
   const verifier = randomToken(48);
   const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const next = safeNext(new URL(req.url).searchParams.get("next"));
 
-  (await cookies()).set(OAUTH_COOKIE, JSON.stringify({ state, verifier }), {
+  (await cookies()).set(OAUTH_COOKIE, JSON.stringify({ state, verifier, next }), {
     httpOnly: true,
     secure: secureCookies(),
     sameSite: "lax", // must survive the top-level redirect back from Google
@@ -121,14 +194,14 @@ type GoogleClaims = {
  * The ID token comes straight from Google's token endpoint over TLS, so per OIDC Core §3.1.3.7
  * we validate its claims (iss/aud/exp) without re-verifying the signature.
  */
-export async function finishGoogleLogin(req: Request, cfg: { clientId: string; clientSecret: string }): Promise<GoogleClaims> {
+export async function finishGoogleLogin(req: Request, cfg: { clientId: string; clientSecret: string }): Promise<GoogleClaims & { next: string | null }> {
   const params = new URL(req.url).searchParams;
   const jar = await cookies();
   const stash = jar.get(OAUTH_COOKIE)?.value;
   jar.delete({ name: OAUTH_COOKIE, path: "/api/auth" });
 
   if (params.get("error")) throw new LoginError(params.get("error") === "access_denied" ? "cancelled" : "google_error");
-  let saved: { state: string; verifier: string };
+  let saved: { state: string; verifier: string; next?: string | null };
   try {
     saved = JSON.parse(stash ?? "");
   } catch {
@@ -165,7 +238,7 @@ export async function finishGoogleLogin(req: Request, cfg: { clientId: string; c
   const issOk = claims.iss === "https://accounts.google.com" || claims.iss === "accounts.google.com";
   if (!issOk || claims.aud !== cfg.clientId || claims.exp * 1000 < Date.now()) throw new LoginError("google_error");
   if (!claims.email || !claims.email_verified) throw new LoginError("unverified_email");
-  return claims;
+  return { ...claims, next: safeNext(saved.next) };
 }
 
 export class LoginError extends Error {}
@@ -185,5 +258,6 @@ export async function upsertGoogleUser(c: GoogleClaims): Promise<ObjectId> {
   );
   if (!u) throw new Error("user upsert failed");
   await claimLegacyDataIfFirst(u._id);
+  await ensurePersonalWorkspace(u);
   return u._id;
 }
