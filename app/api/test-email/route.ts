@@ -12,9 +12,9 @@ const MAX_RECIPIENTS = 5;
  * `subject`/`body` are the raw template (possibly unsaved), `data` fills {{placeholders}}.
  */
 export async function POST(req: Request) {
-  const user = await requireUser();
+  const user = await requireUser("editor");
   if (user instanceof Response) return user;
-  const cfg = await getSmtp(user._id);
+  const cfg = await getSmtp(user.ws);
   if (!cfg) return Response.json({ error: "Configure SMTP settings first" }, { status: 400 });
 
   const b = (await req.json().catch(() => ({}))) as {

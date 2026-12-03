@@ -1,7 +1,7 @@
 import { requireUser } from "@/lib/auth";
 import { cols, oid, type EmailStatus } from "@/lib/db";
 
-const STATUSES = new Set<EmailStatus>(["pending", "sending", "sent", "failed"]);
+const STATUSES = new Set<EmailStatus>(["pending", "sending", "sent", "failed", "skipped"]);
 
 /** Quote a CSV cell; neutralise spreadsheet formula injection (=, +, -, @ prefixes). */
 function cell(v: unknown): string {
@@ -32,7 +32,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/campaigns/[id]/r
   if (status && !STATUSES.has(status)) return Response.json({ error: "Unknown status filter" }, { status: 400 });
 
   const { campaigns, emails } = await cols();
-  const campaign = id ? await campaigns.findOne({ _id: id, userId: user._id }) : null;
+  const campaign = id ? await campaigns.findOne({ _id: id, userId: user.ws }) : null;
   if (!campaign) return Response.json({ error: "Campaign not found" }, { status: 404 });
 
   const rows = await emails
@@ -45,11 +45,25 @@ export async function GET(req: Request, ctx: RouteContext<"/api/campaigns/[id]/r
   for (const r of rows) for (const k of Object.keys(r.data ?? {})) if (k.toLowerCase() !== "email") extra.add(k);
   const extraCols = [...extra];
 
-  const header = ["email", "status", "attempts", "sent_at_utc", "last_updated_utc", "error", ...extraCols];
+  const header = ["email", "status", "attempts", "sent_at_utc", "last_updated_utc", "error", "bounce", "opened_at_utc", "opens", "clicked_at_utc", "clicks", ...(campaign.ab ? ["subject_variant"] : []), ...extraCols];
   const lines = [header.map(cell).join(",")];
   for (const r of rows) {
     lines.push(
-      [r.to, r.status, r.attempts, utc(r.sentAt), utc(r.updatedAt), r.error ?? "", ...extraCols.map((k) => r.data?.[k] ?? "")]
+      [
+        r.to,
+        r.status,
+        r.attempts,
+        utc(r.sentAt),
+        utc(r.updatedAt),
+        r.error ?? r.skipReason ?? "",
+        r.bounce ?? "",
+        utc(r.openedAt ?? null),
+        r.opens ?? 0,
+        utc(r.clickedAt ?? null),
+        r.clicks ?? 0,
+        ...(campaign.ab ? [r.variant != null ? String.fromCharCode(65 + r.variant) : r.hold ? "(waiting for winner)" : ""] : []),
+        ...extraCols.map((k) => r.data?.[k] ?? ""),
+      ]
         .map(cell)
         .join(","),
     );

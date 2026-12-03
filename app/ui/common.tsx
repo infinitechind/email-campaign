@@ -59,6 +59,12 @@ const ICONS = {
   user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
   clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
   logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  qr: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2M14 18h2v2M18 18h2v2h-2M7 7h.01M17 7h.01M7 17h.01",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
+  chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -261,7 +267,7 @@ export function Modal({
   title: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-  size?: "md" | "lg";
+  size?: "md" | "lg" | "xl";
 }) {
   const panel = useRef<HTMLDivElement>(null);
   // Keep the latest onClose in a ref so callers can pass inline arrows without
@@ -294,7 +300,7 @@ export function Modal({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        className={`animate-pop-in relative w-full ${size === "lg" ? "max-w-2xl" : "max-w-md"} max-h-[90vh] overflow-auto rounded-2xl border border-zinc-200 bg-white shadow-2xl outline-none dark:border-zinc-800 dark:bg-zinc-950`}
+        className={`animate-pop-in relative w-full ${size === "xl" ? "max-w-4xl" : size === "lg" ? "max-w-2xl" : "max-w-md"} max-h-[90vh] overflow-auto rounded-2xl border border-zinc-200 bg-white shadow-2xl outline-none dark:border-zinc-800 dark:bg-zinc-950`}
       >
         <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-4 dark:border-zinc-800">
           <h3 className="text-base font-semibold">{title}</h3>
